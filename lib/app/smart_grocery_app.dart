@@ -1,8 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/grocery_api_service.dart';
 import '../services/recipe_photo_service.dart';
@@ -82,11 +87,18 @@ void showMessage(BuildContext context, String message) {
   );
 }
 
+Future<void> openExternalSearch(BuildContext context, Uri uri) async {
+  final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+  if (!launched && context.mounted) {
+    showMessage(context, '외부 브라우저나 앱을 열 수 없습니다.');
+  }
+}
+
 Future<bool> runAction(
-  BuildContext context,
-  Future<void> Function() action, {
-  String? successMessage,
-}) async {
+    BuildContext context,
+    Future<void> Function() action, {
+      String? successMessage,
+    }) async {
   try {
     await action();
 
@@ -104,10 +116,10 @@ Future<bool> runAction(
 }
 
 Future<bool> confirmDelete(
-  BuildContext context, {
-  required String title,
-  required String description,
-}) async {
+    BuildContext context, {
+      required String title,
+      required String description,
+    }) async {
   final result = await showDialog<bool>(
     context: context,
     builder: (dialogContext) {
@@ -133,10 +145,10 @@ Future<bool> confirmDelete(
 }
 
 Future<DateTime?> pickAppDate(
-  BuildContext context, {
-  DateTime? initial,
-  String helpText = '날짜 선택',
-}) {
+    BuildContext context, {
+      DateTime? initial,
+      String helpText = '날짜 선택',
+    }) {
   final now = DateTime.now();
   final first = DateTime(now.year - 30);
   final last = DateTime(now.year + 30, 12, 31);
@@ -271,7 +283,7 @@ class ShoppingGroup {
       name: json['name'] as String,
       plannedDate: readDate(json['plannedDate']),
       fridgeEnabled:
-          json['fridgeEnabled'] as bool? ??
+      json['fridgeEnabled'] as bool? ??
           entries.any((entry) => entry.registered),
       entries: entries,
     );
@@ -382,9 +394,9 @@ class RecipeIngredient {
   String get amountLabel => '$amount$unit';
 
   factory RecipeIngredient.fromJson(
-    Map<String, dynamic> json,
-    Set<String> availableIds,
-  ) {
+      Map<String, dynamic> json,
+      Set<String> availableIds,
+      ) {
     final name = (json['name'] ?? '').toString().trim();
     final amount = (json['amount'] ?? '').toString().trim();
     final unit = (json['unit'] ?? '').toString().trim();
@@ -420,6 +432,8 @@ class Recipe {
   final int minutes;
   final String reason;
   final String imageQuery;
+  final String youtubeSearchQuery;
+  final String chefTip;
   final List<RecipeIngredient> ingredients;
   final List<String> steps;
 
@@ -429,6 +443,8 @@ class Recipe {
     required this.minutes,
     required this.reason,
     required this.imageQuery,
+    this.youtubeSearchQuery = '',
+    this.chefTip = '',
     required this.ingredients,
     required this.steps,
   });
@@ -531,12 +547,16 @@ class Recipe {
       throw const FormatException('단순 달걀 요리는 제외합니다.');
     }
 
+    final ytQuery = (json['youtubeSearchQuery'] ?? '').toString().trim();
+
     return Recipe(
       name: name,
       servings: servings,
       minutes: minutes,
       reason: reason,
       imageQuery: (json['imageQuery'] ?? '').toString().trim(),
+      youtubeSearchQuery: ytQuery.isEmpty ? '$name 황금레시피' : ytQuery,
+      chefTip: (json['chefTip'] ?? '').toString().trim(),
       ingredients: ingredients,
       steps: steps,
     );
@@ -556,6 +576,7 @@ class GroceryStore extends ChangeNotifier {
   List<FoodItem> foods = [];
   List<String> allergies = [];
   List<Recipe> recipes = [];
+  List recipeSources = [];
 
   bool loading = true;
   bool busy = false;
@@ -595,14 +616,15 @@ class GroceryStore extends ChangeNotifier {
       if (source == null || !source.fridgeEnabled) return false;
 
       return source.entries.any(
-        (entry) =>
-            entry.id == food.sourceEntryId && entry.checked && entry.registered,
+            (entry) =>
+        entry.id == food.sourceEntryId && entry.checked && entry.registered,
       );
     }).toList();
   }
 
   void clearRecipes() {
     recipes = [];
+    recipeSources = [];
     hasRecommended = false;
   }
 
@@ -659,7 +681,7 @@ class GroceryStore extends ChangeNotifier {
     } catch (error) {
       ready = false;
       loadError =
-          '저장 데이터를 불러오지 못했습니다.\n'
+      '저장 데이터를 불러오지 못했습니다.\n'
           '${errorMessage(error)}\n\n'
           '기존 데이터 보호를 위해 변경 기능을 중지했습니다.';
     } finally {
@@ -824,7 +846,7 @@ class GroceryStore extends ChangeNotifier {
   Future<void> deleteEntry(String groupId, String entryId) {
     return change(() async {
       foods.removeWhere(
-        (food) => food.sourceListId == groupId && food.sourceEntryId == entryId,
+            (food) => food.sourceListId == groupId && food.sourceEntryId == entryId,
       );
 
       group(groupId).entries.removeWhere((entry) => entry.id == entryId);
@@ -843,8 +865,6 @@ class GroceryStore extends ChangeNotifier {
       } else {
         entry.registered = false;
       }
-
-      // 구매 체크만으로 냉장고 항목을 생성하지 않습니다.
     });
   }
 
@@ -862,8 +882,8 @@ class GroceryStore extends ChangeNotifier {
         if (!entry.checked) continue;
 
         final exists = foods.any(
-          (food) =>
-              food.sourceListId == current.id && food.sourceEntryId == entry.id,
+              (food) =>
+          food.sourceListId == current.id && food.sourceEntryId == entry.id,
         );
 
         if (!exists) {
@@ -885,7 +905,6 @@ class GroceryStore extends ChangeNotifier {
 
   Future<void> disableGroup(String groupId) {
     return change(() async {
-      // 데이터는 보존하고 냉장고와 AI 추천에서 제외합니다.
       group(groupId).fridgeEnabled = false;
     });
   }
@@ -895,7 +914,7 @@ class GroceryStore extends ChangeNotifier {
       final selected = names.map(normalizeName).toSet();
 
       foods.removeWhere(
-        (food) => food.basic && !selected.contains(normalizeName(food.name)),
+            (food) => food.basic && !selected.contains(normalizeName(food.name)),
       );
 
       final existing = foods
@@ -913,7 +932,7 @@ class GroceryStore extends ChangeNotifier {
             basic: true,
             storage: '실온',
             tip:
-                '제품의 개봉 후 보관 지침을 확인하고 '
+            '제품의 개봉 후 보관 지침을 확인하고 '
                 '필요하면 보관 위치를 변경하세요.',
           ),
         );
@@ -1000,12 +1019,12 @@ class GroceryStore extends ChangeNotifier {
     }
 
     final available =
-        visibleFoods.where((food) {
-          final days = food.daysLeft;
-          return days == null || days >= 0;
-        }).toList()..sort(
+    visibleFoods.where((food) {
+      final days = food.daysLeft;
+      return days == null || days >= 0;
+    }).toList()..sort(
           (a, b) => (a.daysLeft ?? 99999).compareTo(b.daysLeft ?? 99999),
-        );
+    );
 
     if (available.isEmpty) {
       throw Exception('추천에 활용할 냉장고 재료를 등록하세요.');
@@ -1047,12 +1066,174 @@ class GroceryStore extends ChangeNotifier {
         }
       }
 
-      recipes = resultRecipes;
-      hasRecommended = true;
+      final rawSources = result['groundingSources'];
+      recipeSources = rawSources is List
+          ? rawSources
+          .whereType()
+          .map((s) => Map<String, String>.from(s))
+          .toList()
+          : [];
+
+    recipes = resultRecipes;
+    hasRecommended = true;
     } finally {
-      busy = false;
-      notifyListeners();
+    busy = false;
+    notifyListeners();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 영수증 Vision 스캔 결과 원스톱 반영 (대조 -> 체크 -> 소비기한 -> 냉장고)
+  // ---------------------------------------------------------------------------
+  Future<int> applyScannedReceipt({
+    required String groupId,
+    required DateTime purchasedAt,
+    required List scannedItems,
+  }) async {
+    var registeredCount = 0;
+
+    await change(() async {
+      final current = group(groupId);
+      current.fridgeEnabled = true;
+
+      for (final raw in scannedItems) {
+        final name = (raw['name'] ?? '').toString().trim();
+        if (name.isEmpty) continue;
+
+        final quantity = (raw['quantity'] ?? '').toString().trim();
+        final category = (raw['category'] ?? '기타').toString().trim();
+        final storage = (raw['storage'] ?? '냉장').toString().trim();
+        final tip = (raw['tip'] ?? '').toString().trim();
+        final days = raw['days'] is int ? raw['days'] as int : null;
+        final matchedId = raw['matchedEntryId']?.toString().trim();
+
+        ShoppingEntry? targetEntry;
+        if (matchedId != null && matchedId.isNotEmpty) {
+          for (final entry in current.entries) {
+            if (entry.id == matchedId) {
+              targetEntry = entry;
+              break;
+            }
+          }
+        }
+
+        if (targetEntry == null) {
+          targetEntry = ShoppingEntry(
+            id: newId(),
+            name: name,
+            quantity: quantity,
+            category: category,
+            memo: '영수증 자동 인식',
+            checked: true,
+            registered: true,
+            purchasedAt: purchasedAt,
+          );
+          current.entries.add(targetEntry);
+        } else {
+          targetEntry.checked = true;
+          targetEntry.registered = true;
+          targetEntry.purchasedAt = purchasedAt;
+        }
+
+        final expiryDate = days == null
+            ? null
+            : DateTime(
+          purchasedAt.year,
+          purchasedAt.month,
+          purchasedAt.day + days,
+        );
+
+        foods.removeWhere(
+              (f) =>
+          f.sourceListId == current.id && f.sourceEntryId == targetEntry!.id,
+        );
+
+        foods.add(
+          FoodItem(
+            id: 'shopping_${targetEntry.id}',
+            name: name,
+            storage: ['냉장', '냉동', '실온'].contains(storage) ? storage : '냉장',
+            purchasedAt: purchasedAt,
+            expiryDate: expiryDate,
+            manualExpiry: false,
+            tip: tip,
+            sourceListId: current.id,
+            sourceEntryId: targetEntry.id,
+          ),
+        );
+
+        registeredCount++;
+      }
+    });
+
+    return registeredCount;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 요리 완료 시 자동 재고 차감 & 부족 재료 장바구니 역전송 (순환 루프)
+  // ---------------------------------------------------------------------------
+  Future completeRecipeCooking(
+      Recipe recipe, {
+        required bool removeUsedMainFoods,
+        required bool addMissingToShopping,
+      }) async {
+    var removedCount = 0;
+    var addedShoppingCount = 0;
+
+    await change(() async {
+      if (removeUsedMainFoods) {
+        final usedIds = recipe.ownedIngredients
+            .where((item) => item.foodId != null)
+            .map((item) => item.foodId!)
+            .toSet();
+
+        for (final id in usedIds) {
+          final index = foods.indexWhere((f) => f.id == id);
+          if (index == -1) continue;
+
+          final target = foods[index];
+          if (target.basic) continue;
+
+          if (target.sourceListId != null) {
+            final source = findGroup(target.sourceListId!);
+            if (source != null) {
+              for (final entry in source.entries) {
+                if (entry.id == target.sourceEntryId) {
+                  entry.registered = false;
+                }
+              }
+            }
+          }
+
+          foods.removeAt(index);
+          removedCount++;
+        }
+      }
+
+      if (addMissingToShopping && recipe.extraIngredients.isNotEmpty) {
+        final targetGroup = ShoppingGroup(
+          id: newId(),
+          name: '${recipe.name} 보충 장보기',
+          plannedDate: DateTime.now(),
+          entries: recipe.extraIngredients.map((item) {
+            return ShoppingEntry(
+              id: newId(),
+              name: item.name,
+              quantity: item.amountLabel,
+              category: '기타',
+              memo: '${recipe.name} 요리 후 자동 추가',
+            );
+          }).toList(),
+        );
+        groups.insert(0, targetGroup);
+        addedShoppingCount = targetGroup.entries.length;
+      }
+    });
+
+    return {
+      'removed': removedCount,
+      'added': addedShoppingCount,
+    };
   }
 }
 
@@ -1143,7 +1324,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     final saved = await runAction(
       context,
-      () => store.addGroup(result.name, result.date, id),
+          () => store.addGroup(result.name, result.date, id),
     );
 
     if (!mounted || !saved) return;
@@ -1171,7 +1352,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           title: '기본재료 등록',
           heading: '집에 있는 기본재료를 선택해 주세요',
           description:
-              '선택한 재료는 보유 재료로 등록되고\n'
+          '선택한 재료는 보유 재료로 등록되고\n'
               'AI 요리 추천에도 함께 활용돼요.',
           options: const [
             '간장',
@@ -1201,7 +1382,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           hint: '직접 추가 · 예: 액젓, 쯔유',
           saveLabel: '보유 재료 저장',
           notice:
-              '실제로 보유한 재료만 등록하세요.\n'
+          '실제로 보유한 재료만 등록하세요.\n'
               '보유 등록이 충분한 수량이나 섭취 안전성을 의미하지는 않아요.\n'
               '보관 위치는 등록 후 변경할 수 있어요.\n'
               '개봉 후 냉장 등 제품별 보관 지침을 우선하세요.',
@@ -1213,7 +1394,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     await runAction(
       context,
-      () => store.saveBasics(result),
+          () => store.saveBasics(result),
       successMessage: '기본재료를 저장했어요.',
     );
   }
@@ -1250,7 +1431,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           hint: '직접 추가 · 예: 키위, 참깨',
           saveLabel: '저장하기',
           notice:
-              'AI가 모든 알레르기 성분을 찾아내지는 못해요.\n'
+          'AI가 모든 알레르기 성분을 찾아내지는 못해요.\n'
               '제품 성분표와 제조·조리 과정의 교차접촉 가능성을 확인하세요.\n'
               '등록 정보는 기기에 저장되고 요리 추천 시 AI API로 전송돼요.',
         ),
@@ -1261,7 +1442,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     await runAction(
       context,
-      () => store.saveAllergies(result),
+          () => store.saveAllergies(result),
       successMessage: '알레르기 정보를 저장했어요.',
     );
   }
@@ -1320,8 +1501,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
                     '${group.plannedDate == null ? "예정일 미설정" : "예정일 ${formatDate(group.plannedDate!)}"}\n'
-                    '${group.checkedCount} / ${group.entries.length} 품목 구매 완료\n'
-                    '${group.fridgeEnabled ? "냉장고 등록 활성" : "냉장고 미등록"}',
+                        '${group.checkedCount} / ${group.entries.length} 품목 구매 완료\n'
+                        '${group.fridgeEnabled ? "냉장고 등록 활성" : "냉장고 미등록"}',
                     style: const TextStyle(
                       color: appTextSecondary,
                       height: 1.6,
@@ -1346,8 +1527,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             onPressed: store.busy
                 ? null
                 : () {
-                    setState(() => tab = 0);
-                  },
+              setState(() => tab = 0);
+            },
             icon: const Icon(Icons.shopping_cart_outlined),
             label: const Text('장보기 목록으로'),
           ),
@@ -1382,7 +1563,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context,
       title: '냉장고 식재료 삭제',
       description:
-          '“${food.name}” 항목을 냉장고에서 삭제할까요?\n\n'
+      '“${food.name}” 항목을 냉장고에서 삭제할까요?\n\n'
           '연결된 장보기 품목은 리스트에 남습니다.',
     );
 
@@ -1435,7 +1616,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             const SizedBox(height: 14),
             Text(
               '${food.dDayLabel}'
-              '${food.expiryDate == null ? "" : " · ${formatDate(food.expiryDate!)}"}',
+                  '${food.expiryDate == null ? "" : " · ${formatDate(food.expiryDate!)}"}',
               style: TextStyle(
                 color: (food.daysLeft ?? 1) < 0 ? Colors.redAccent : appGreen,
                 fontWeight: FontWeight.w700,
@@ -1461,13 +1642,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   onSelected: store.busy
                       ? null
                       : (_) {
-                          if (food.storage == storage) return;
+                    if (food.storage == storage) return;
 
-                          runAction(
-                            context,
-                            () => store.setStorage(food.id, storage),
-                          );
-                        },
+                    runAction(
+                      context,
+                          () => store.setStorage(food.id, storage),
+                    );
+                  },
                 );
               }).toList(),
             ),
@@ -1486,10 +1667,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     onPressed: store.busy
                         ? null
                         : () => runAction(
-                            context,
-                            () => store.estimate(food.id),
-                            successMessage: '보관 정보를 업데이트했어요.',
-                          ),
+                      context,
+                          () => store.estimate(food.id),
+                      successMessage: '보관 정보를 업데이트했어요.',
+                    ),
                     icon: const Icon(Icons.auto_awesome_outlined, size: 18),
                     label: const Text('AI 보관 팁'),
                   ),
@@ -1513,7 +1694,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         icon: Icons.kitchen_outlined,
         title: '냉장고가 아직 비어 있어요',
         description:
-            '리스트에서 구매한 품목을 체크한 뒤\n'
+        '리스트에서 구매한 품목을 체크한 뒤\n'
             '냉장고에 등록을 눌러 주세요.\n\n'
             '이미 가지고 있는 양념은\n'
             '기본재료 등록에서 추가할 수 있어요.',
@@ -1651,7 +1832,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 10),
         const Text(
-          '등록된 냉장고 재료와 기본재료를 함께 활용해요.',
+          '구글 실시간 인기 황금레시피 검색과 냉장고 재료를 결합해요.',
           style: TextStyle(color: appTextSecondary, height: 1.5),
         ),
         const SizedBox(height: 20),
@@ -1668,7 +1849,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               const SizedBox(height: 10),
               const Text(
                 'AI가 모든 알레르기 성분을 판별하지는 못해요. \n'
-                '제품 성분표와 교차접촉 가능성을 확인하세요.',
+                    '제품 성분표와 교차접촉 가능성을 확인하세요.',
                 style: TextStyle(
                   fontSize: 12,
                   height: 1.6,
@@ -1688,7 +1869,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ? null
               : () => runAction(context, store.recommend),
           icon: const Icon(Icons.auto_awesome_outlined),
-          label: Text(store.hasRecommended ? '다시 추천받기' : '요리 추천받기'),
+          label: Text(store.hasRecommended ? '다시 추천받기' : '황금레시피 추천받기'),
         ),
         const SizedBox(height: 20),
         if (!store.hasRecommended)
@@ -1704,14 +1885,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                   SizedBox(height: 16),
                   Text(
-                    '냉장고 속 재료로 만드는 한 끼',
+                    '냉장고 속 재료로 만드는 인기 황금레시피',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
                   ),
                   SizedBox(height: 10),
                   Text(
-                    '보유 재료와 추가 준비 재료,\n'
-                    '분량과 조리 방법을 함께 알려드려요.',
+                    '웹 레시피 검색을 바탕으로 셰프 비법, 상세 조리법,\n'
+                        '유튜브·구글 레시피 바로가기까지 함께 제공해요.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: appTextSecondary, height: 1.6),
                   ),
@@ -1724,18 +1905,79 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             padding: EdgeInsets.all(24),
             child: Text(
               '조건에 맞는 추천을 받지 못했어요.\n'
-              '재료를 확인한 뒤 다시 시도해 주세요.',
+                  '재료를 확인한 뒤 다시 시도해 주세요.',
               textAlign: TextAlign.center,
               style: TextStyle(height: 1.6),
             ),
           ),
         ...store.recipes.map(
-          (recipe) => RecipeCard(
+              (recipe) => RecipeCard(
+            store: store,
             recipe: recipe,
             photo: photos.find(recipe.imageQuery),
             foodNames: names,
           ),
         ),
+        if (store.recipeSources.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          surface(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.travel_explore, size: 18, color: appGreen),
+                    SizedBox(width: 6),
+                    Text(
+                      'AI가 참고한 웹 레시피 출처',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: appTextPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: store.recipeSources.take(5).map((source) {
+                    final title = source['title'] ?? '웹 레시피';
+                    final url = source['url'] ?? '';
+                    return ActionChip(
+                      avatar: const Icon(
+                        Icons.open_in_new,
+                        size: 14,
+                        color: appGreen,
+                      ),
+                      label: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 200),
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      backgroundColor: appMintLight,
+                      side: BorderSide.none,
+                      onPressed: url.isEmpty
+                          ? null
+                          : () {
+                        final uri = Uri.tryParse(url);
+                        if (uri != null) {
+                          openExternalSearch(context, uri);
+                        }
+                      },
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         const SafetyNotice(recipe: true),
       ],
@@ -1794,15 +2036,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ? const Center(child: CircularProgressIndicator())
                     : !store.ready
                     ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(28),
-                          child: Text(
-                            store.loadError ?? '불러오기 실패',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(height: 1.7),
-                          ),
-                        ),
-                      )
+                  child: Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: Text(
+                      store.loadError ?? '불러오기 실패',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(height: 1.7),
+                    ),
+                  ),
+                )
                     : tab == 0
                     ? shoppingView()
                     : tab == 1
@@ -1812,14 +2054,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ],
           ),
           floatingActionButton:
-              tab == 0 && store.groups.isNotEmpty && store.ready
+          tab == 0 && store.groups.isNotEmpty && store.ready
               ? FloatingActionButton.extended(
-                  onPressed: enabled ? createList : null,
-                  backgroundColor: appGreen,
-                  foregroundColor: Colors.white,
-                  icon: const Icon(Icons.add),
-                  label: const Text('새 리스트'),
-                )
+            onPressed: enabled ? createList : null,
+            backgroundColor: appGreen,
+            foregroundColor: Colors.white,
+            icon: const Icon(Icons.add),
+            label: const Text('새 리스트'),
+          )
               : null,
           bottomNavigationBar: NavigationBar(
             selectedIndex: tab,
@@ -1919,13 +2161,13 @@ class EmptyState extends StatelessWidget {
                 ),
                 const SizedBox(height: 36),
                 ?footer,
-                if (buttonLabel != null)
+                if (buttonLabel case final label?)
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
                       onPressed: onPressed,
                       icon: const Icon(Icons.add),
-                      label: Text(buttonLabel!),
+                      label: Text(label),
                     ),
                   ),
               ],
@@ -2113,6 +2355,195 @@ class ShoppingDetailPage extends StatelessWidget {
     required this.groupId,
   });
 
+  Future<void> scanReceiptAndRegister(BuildContext context) async {
+    final current = store.findGroup(groupId);
+    if (current == null) return;
+
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  '영수증 AI 자동 스캔',
+                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  '영수증을 찍으면 품목 대조, 구매 체크, 소비기한 산출,\n냉장고 등록까지 한 번에 처리해요.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: appTextSecondary, height: 1.5),
+                ),
+                const SizedBox(height: 18),
+                ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: appMintLight,
+                    child: Icon(Icons.camera_alt_outlined, color: appGreen),
+                  ),
+                  title: const Text('카메라로 영수증 촬영'),
+                  onTap: () => Navigator.pop(sheetContext, ImageSource.camera),
+                ),
+                ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: appMintLight,
+                    child: Icon(Icons.photo_library_outlined, color: appGreen),
+                  ),
+                  title: const Text('갤러리에서 영수증 선택'),
+                  onTap: () => Navigator.pop(sheetContext, ImageSource.gallery),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (source == null || !context.mounted) return;
+
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(
+      source: source,
+      maxWidth: 1600,
+      imageQuality: 85,
+    );
+    if (picked == null || !context.mounted) return;
+
+    showMessage(context, 'AI가 영수증을 분석하고 장보기 목록과 대조 중이에요...');
+
+    try {
+      final bytes = await picked.readAsBytes();
+      final mimeType = picked.path.toLowerCase().endsWith('.png')
+          ? 'image/png'
+          : 'image/jpeg';
+
+      final planned = current.entries
+          .map((e) => {'id': e.id, 'name': e.name, 'quantity': e.quantity})
+          .toList();
+
+      final scanned = await store.ai.scanReceipt(
+        imageBytes: bytes,
+        mimeType: mimeType,
+        today: formatDate(DateTime.now()).replaceAll('.', '-'),
+        plannedEntries: planned,
+      );
+
+      final rawItems = (scanned['items'] as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+
+      if (rawItems.isEmpty) {
+        if (context.mounted) showMessage(context, '영수증에서 식재료를 찾지 못했습니다.');
+        return;
+      }
+
+      DateTime purchasedAt = DateTime.now();
+      final rawDate = scanned['purchasedAt']?.toString();
+      if (rawDate != null && rawDate.isNotEmpty) {
+        purchasedAt = DateTime.tryParse(rawDate) ?? DateTime.now();
+      }
+
+      if (!context.mounted) return;
+
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) {
+          return AlertDialog(
+            title: Text('영수증 인식 완료 (${rawItems.length}종)'),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: rawItems.length,
+                separatorBuilder: (_, _) => const Divider(height: 12),
+                itemBuilder: (_, idx) {
+                  final item = rawItems[idx];
+                  final isMatched = item['matchedEntryId'] != null;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${item['name']} (${item['storage']})',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isMatched ? appMintLight : appSoftGrey,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              isMatched ? '리스트 일치' : '신규 품목',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: isMatched ? appGreen : appTextSecondary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '예상 보관: ${item['days'] ?? "미정"}일 · ${item['tip'] ?? ""}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: appTextSecondary,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('취소'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('일괄 체크 & 냉장고 등록'),
+              ),
+            ],
+          );
+        },
+      );
+
+      if (confirmed != true || !context.mounted) return;
+
+      final count = await store.applyScannedReceipt(
+        groupId: groupId,
+        purchasedAt: purchasedAt,
+        scannedItems: rawItems,
+      );
+
+      if (context.mounted) {
+        showMessage(context, '영수증 품목 $count개를 구매 체크하고 냉장고에 등록했어요!');
+      }
+    } catch (error) {
+      if (context.mounted) {
+        showMessage(context, errorMessage(error));
+      }
+    }
+  }
+
   Future<void> editList(BuildContext context) async {
     final current = store.findGroup(groupId);
     if (current == null) return;
@@ -2130,7 +2561,7 @@ class ShoppingDetailPage extends StatelessWidget {
 
     await runAction(
       context,
-      () => store.editGroup(groupId, result.name, result.date),
+          () => store.editGroup(groupId, result.name, result.date),
     );
   }
 
@@ -2142,7 +2573,7 @@ class ShoppingDetailPage extends StatelessWidget {
       context,
       title: '리스트 삭제',
       description:
-          '“${current.name}” 리스트를 삭제할까요?\n\n'
+      '“${current.name}” 리스트를 삭제할까요?\n\n'
           '내부 품목과 이 리스트에서 등록한 냉장고 재료도 삭제됩니다.\n'
           '기본재료와 다른 리스트의 재료는 유지됩니다.',
     );
@@ -2177,7 +2608,7 @@ class ShoppingDetailPage extends StatelessWidget {
       context,
       title: '품목 삭제',
       description:
-          '“${entry.name}” 품목을 삭제할까요?\n\n'
+      '“${entry.name}” 품목을 삭제할까요?\n\n'
           '이 품목으로 등록한 냉장고 항목도 삭제됩니다.',
     );
 
@@ -2256,10 +2687,10 @@ class ShoppingDetailPage extends StatelessWidget {
   }
 
   Widget entryTile(
-    BuildContext context,
-    ShoppingGroup group,
-    ShoppingEntry entry,
-  ) {
+      BuildContext context,
+      ShoppingGroup group,
+      ShoppingEntry entry,
+      ) {
     final String status;
 
     if (!entry.checked) {
@@ -2283,9 +2714,9 @@ class ShoppingDetailPage extends StatelessWidget {
             onChanged: store.busy
                 ? null
                 : (checked) => runAction(
-                    context,
-                    () => store.checkEntry(groupId, entry.id, checked ?? false),
-                  ),
+              context,
+                  () => store.checkEntry(groupId, entry.id, checked ?? false),
+            ),
           ),
           title: Text(
             entry.name,
@@ -2302,7 +2733,7 @@ class ShoppingDetailPage extends StatelessWidget {
               const SizedBox(height: 5),
               Text(
                 '${entry.category}'
-                '${entry.quantity.isEmpty ? "" : " · ${entry.quantity}"}',
+                    '${entry.quantity.isEmpty ? "" : " · ${entry.quantity}"}',
               ),
               if (entry.memo.isNotEmpty) Text(entry.memo),
               const SizedBox(height: 5),
@@ -2311,7 +2742,7 @@ class ShoppingDetailPage extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 12,
                   color:
-                      entry.checked && entry.registered && group.fridgeEnabled
+                  entry.checked && entry.registered && group.fridgeEnabled
                       ? appGreen
                       : appTextSecondary,
                 ),
@@ -2361,10 +2792,10 @@ class ShoppingDetailPage extends StatelessWidget {
                   onPressed: store.busy
                       ? null
                       : () => runAction(
-                          context,
-                          () => store.disableGroup(groupId),
-                          successMessage: '이 리스트를 냉장고와 AI 추천에서 제외했어요.',
-                        ),
+                    context,
+                        () => store.disableGroup(groupId),
+                    successMessage: '이 리스트를 냉장고와 AI 추천에서 제외했어요.',
+                  ),
                   child: const Text('미등록으로 변경', style: TextStyle(fontSize: 12)),
                 ),
             ],
@@ -2387,10 +2818,10 @@ class ShoppingDetailPage extends StatelessWidget {
               onPressed: store.busy || group.checkedCount == 0
                   ? null
                   : () => runAction(
-                      context,
-                      () => store.registerGroup(groupId),
-                      successMessage: '체크한 품목을 냉장고에 반영했어요.',
-                    ),
+                context,
+                    () => store.registerGroup(groupId),
+                successMessage: '체크한 품목을 냉장고에 반영했어요.',
+              ),
               icon: const Icon(Icons.check_circle_outline, size: 20),
               label: Text(
                 group.fridgeEnabled
@@ -2442,7 +2873,7 @@ class ShoppingDetailPage extends StatelessWidget {
                       case 'duplicate':
                         await runAction(
                           context,
-                          () => store.duplicateGroup(groupId),
+                              () => store.duplicateGroup(groupId),
                           successMessage: '리스트를 복제했어요.',
                         );
                         break;
@@ -2477,55 +2908,55 @@ class ShoppingDetailPage extends StatelessWidget {
                 Expanded(
                   child: group.entries.isEmpty
                       ? const Center(
-                          child: SingleChildScrollView(
-                            padding: EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.shopping_cart_outlined,
-                                  size: 72,
-                                  color: Color(0xFF99A9BE),
-                                ),
-                                SizedBox(height: 28),
-                                Text(
-                                  '아직 추가된 품목이 없어요',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 21,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                SizedBox(height: 14),
-                                Text(
-                                  '아래 버튼을 눌러 품목을 추가하세요',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(color: appTextSecondary),
-                                ),
-                              ],
+                    child: SingleChildScrollView(
+                      padding: EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.shopping_cart_outlined,
+                            size: 72,
+                            color: Color(0xFF99A9BE),
+                          ),
+                          SizedBox(height: 28),
+                          Text(
+                            '아직 추가된 품목이 없어요',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 21,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
-                        )
+                          SizedBox(height: 14),
+                          Text(
+                            '아래 버튼을 눌러 품목을 추가하세요',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: appTextSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
                       : ListView(
-                          padding: const EdgeInsets.all(20),
-                          children: [
-                            const Padding(
-                              padding: EdgeInsets.only(bottom: 14),
-                              child: Text(
-                                '구매한 물건을 체크하세요.\n'
-                                '냉장고 등록은 아래에서 별도로 할 수 있어요.',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: appTextSecondary,
-                                  height: 1.5,
-                                ),
-                              ),
-                            ),
-                            ...group.entries.map(
-                              (entry) => entryTile(context, group, entry),
-                            ),
-                          ],
+                    padding: const EdgeInsets.all(20),
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 14),
+                        child: Text(
+                          '구매한 물건을 체크하세요.\n'
+                              '냉장고 등록은 아래에서 별도로 할 수 있어요.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: appTextSecondary,
+                            height: 1.5,
+                          ),
                         ),
+                      ),
+                      ...group.entries.map(
+                            (entry) => entryTile(context, group, entry),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -2538,13 +2969,31 @@ class ShoppingDetailPage extends StatelessWidget {
                   children: [
                     registrationPanel(context, group),
                     const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: store.busy ? null : () => addEntry(context),
-                        icon: const Icon(Icons.add),
-                        label: const Text('품목 추가'),
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: store.busy
+                                ? null
+                                : () => addEntry(context),
+                            icon: const Icon(Icons.add),
+                            label: const Text('직접 추가'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: store.busy
+                                ? null
+                                : () => scanReceiptAndRegister(context),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF202939),
+                            ),
+                            icon: const Icon(Icons.receipt_long_outlined),
+                            label: const Text('영수증 스캔'),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -2782,7 +3231,7 @@ class _SelectionPageState extends State<SelectionPage> {
         if (!contains(value)) selected.add(value);
       } else {
         selected.removeWhere(
-          (item) => normalizeName(item) == normalizeName(value),
+              (item) => normalizeName(item) == normalizeName(value),
         );
       }
     });
@@ -2895,7 +3344,7 @@ class _SelectionPageState extends State<SelectionPage> {
           const SizedBox(height: 26),
           Text(
             '${widget.notice}\n\n'
-            '저장하지 않고 뒤로 가면 변경사항은 반영되지 않아요.',
+                '저장하지 않고 뒤로 가면 변경사항은 반영되지 않아요.',
             style: const TextStyle(
               fontSize: 12,
               color: appTextSecondary,
@@ -2993,10 +3442,10 @@ class RecipePhotoView extends StatelessWidget {
   const RecipePhotoView({super.key, required this.photo});
 
   Future<void> showFailure(
-    BuildContext context, {
-    required String title,
-    required String detail,
-  }) async {
+      BuildContext context, {
+        required String title,
+        required String detail,
+      }) async {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
@@ -3079,12 +3528,12 @@ class RecipePhotoView extends StatelessWidget {
           content: SingleChildScrollView(
             child: SelectableText(
               '저작자: ${result.author}\n\n'
-              '이용 조건: ${result.license}\n\n'
-              '원본 페이지:\n${result.source}\n\n'
-              '라이선스 안내:\n${result.licenseUrl}\n\n'
-              'Wikimedia Commons 검색 사진으로,\n'
-              '추천 레시피의 실제 완성 모습과 다를 수 있어요.\n\n'
-              '재사용 전 원본 페이지의 이용 조건을 확인하세요.',
+                  '이용 조건: ${result.license}\n\n'
+                  '원본 페이지:\n${result.source}\n\n'
+                  '라이선스 안내:\n${result.licenseUrl}\n\n'
+                  'Wikimedia Commons 검색 사진으로,\n'
+                  '추천 레시피의 실제 완성 모습과 다를 수 있어요.\n\n'
+                  '재사용 전 원본 페이지의 이용 조건을 확인하세요.',
               style: const TextStyle(height: 1.5),
             ),
           ),
@@ -3114,9 +3563,7 @@ class RecipePhotoView extends StatelessWidget {
     return FutureBuilder<RecipePhoto?>(
       future: photo,
       builder: (context, snapshot) {
-        // 새 검색을 기다릴 때 이전 사진이나 오류를 표시하지 않습니다.
         final completed = snapshot.connectionState == ConnectionState.done;
-
         final result = completed && !snapshot.hasError ? snapshot.data : null;
 
         final Widget imageContent;
@@ -3134,7 +3581,7 @@ class RecipePhotoView extends StatelessWidget {
             context,
             '사진 없음',
             detail:
-                '사진 검색이 끝났지만 사진 정보가 없습니다.\n\n'
+            '사진 검색이 끝났지만 사진 정보가 없습니다.\n\n'
                 '새 사진 서비스 코드가 적용되었는지 확인하고 '
                 '앱을 완전히 재시작해 주세요.',
           );
@@ -3200,22 +3647,24 @@ class RecipePhotoView extends StatelessWidget {
 }
 
 class RecipeCard extends StatelessWidget {
+  final GroceryStore store;
   final Recipe recipe;
   final Future<RecipePhoto?> photo;
   final Map<String, String> foodNames;
 
   const RecipeCard({
     super.key,
+    required this.store,
     required this.recipe,
     required this.photo,
     required this.foodNames,
   });
 
   Widget ingredientSection(
-    String title,
-    List<RecipeIngredient> ingredients, {
-    required bool owned,
-  }) {
+      String title,
+      List<RecipeIngredient> ingredients, {
+        required bool owned,
+      }) {
     if (ingredients.isEmpty) return const SizedBox.shrink();
 
     final color = owned ? appGreen : Colors.deepOrange;
@@ -3265,6 +3714,14 @@ class RecipeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final encodedQuery = Uri.encodeComponent(recipe.youtubeSearchQuery);
+    final youtubeUri = Uri.parse(
+      'https://www.youtube.com/results?search_query=$encodedQuery',
+    );
+    final googleUri = Uri.parse(
+      'https://www.google.com/search?q=$encodedQuery',
+    );
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
       child: surface(
@@ -3290,11 +3747,6 @@ class RecipeCard extends StatelessWidget {
                         '${recipe.servings}인분 · 약 ${recipe.minutes}분',
                         style: const TextStyle(color: appTextSecondary),
                       ),
-                      const SizedBox(height: 12),
-                      Text(
-                        recipe.reason,
-                        style: const TextStyle(color: appGreen, height: 1.5),
-                      ),
                     ],
                   ),
                 ),
@@ -3302,6 +3754,44 @@ class RecipeCard extends StatelessWidget {
                 RecipePhotoView(photo: photo),
               ],
             ),
+            const SizedBox(height: 12),
+            Text(
+              recipe.reason,
+              style: const TextStyle(color: appGreen, height: 1.5),
+            ),
+            if (recipe.chefTip.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF8E7),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.tips_and_updates_outlined,
+                      size: 18,
+                      color: Colors.deepOrange,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '셰프 비법: ${recipe.chefTip}',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          height: 1.5,
+                          color: appTextPrimary,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const Divider(height: 24),
             ingredientSection('보유 재료', recipe.ownedIngredients, owned: true),
             ingredientSection(
@@ -3312,8 +3802,8 @@ class RecipeCard extends StatelessWidget {
             const SizedBox(height: 16),
             Text(
               '위 재료량은 ${recipe.servings}인분 전체 기준의 예시예요.\n'
-              '실제 보유량과 제품 포장지의 조리법을 확인하세요.\n'
-              '계량 기준: 1큰술 15mL · 1작은술 5mL',
+                  '실제 보유량과 제품 포장지의 조리법을 확인하세요.\n'
+                  '계량 기준: 1큰술 15mL · 1작은술 5mL',
               style: const TextStyle(
                 fontSize: 12,
                 color: appTextSecondary,
@@ -3324,7 +3814,7 @@ class RecipeCard extends StatelessWidget {
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
               title: const Text(
-                '조리 방법',
+                '상세 조리 방법',
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
               children: recipe.steps.asMap().entries.map((entry) {
@@ -3352,6 +3842,514 @@ class RecipeCard extends StatelessWidget {
                   ),
                 );
               }).toList(),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => openExternalSearch(context, youtubeUri),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.redAccent,
+                      side: const BorderSide(color: Color(0xFFFFCDD2)),
+                    ),
+                    icon: const Icon(Icons.play_circle_outline, size: 19),
+                    label: const Text('유튜브 영상'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => openExternalSearch(context, googleUri),
+                    icon: const Icon(Icons.search, size: 19),
+                    label: const Text('구글 레시피'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: store.busy
+                    ? null
+                    : () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => HandsFreeCookingPage(
+                        store: store,
+                        recipe: recipe,
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.mic_none_outlined),
+                label: const Text('핸즈프리 AI 요리 시작'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// [신규] 핸즈프리 AI 요리 비서 (TTS + STT + Gemini Function Calling + 자동 재고 차감)
+// =============================================================================
+
+class HandsFreeCookingPage extends StatefulWidget {
+  final GroceryStore store;
+  final Recipe recipe;
+
+  const HandsFreeCookingPage({
+    super.key,
+    required this.store,
+    required this.recipe,
+  });
+
+  @override
+  State<HandsFreeCookingPage> createState() => _HandsFreeCookingPageState();
+}
+
+class _HandsFreeCookingPageState extends State<HandsFreeCookingPage> {
+  final FlutterTts _tts = FlutterTts();
+  final SpeechToText _stt = SpeechToText();
+
+  int _stepIndex = 0;
+  bool _isListening = false;
+  bool _isProcessing = false;
+  String _recognizedText = '';
+  String _aiStatusMessage =
+      '마이크를 누르고 "다음 단계", "타이머 3분 맞춰줘", "소금 얼마나 넣어?"라고 말해보세요.';
+
+  Timer? _countdownTimer;
+  int _remainingSeconds = 0;
+  String _timerLabel = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _initVoiceAndSpeakFirst();
+  }
+
+  @override
+  void dispose() {
+    _countdownTimer?.cancel();
+    _tts.stop();
+    _stt.stop();
+    super.dispose();
+  }
+
+  Future<void> _initVoiceAndSpeakFirst() async {
+    await _tts.setLanguage('ko-KR');
+    await _tts.setSpeechRate(0.5);
+    await _speakCurrentStep();
+  }
+
+  Future<void> _speak(String text) async {
+    await _tts.stop();
+    await _tts.speak(text);
+  }
+
+  Future<void> _speakCurrentStep() async {
+    final stepText = widget.recipe.steps[_stepIndex];
+    await _speak('${_stepIndex + 1}단계입니다. $stepText');
+  }
+
+  void _startTimer(int seconds, String label) {
+    _countdownTimer?.cancel();
+    setState(() {
+      _remainingSeconds = seconds;
+      _timerLabel = label.isEmpty ? '요리 타이머' : label;
+    });
+
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_remainingSeconds <= 1) {
+        timer.cancel();
+        setState(() => _remainingSeconds = 0);
+        _speak('$_timerLabel 타이머가 완료되었습니다!');
+      } else {
+        setState(() => _remainingSeconds--);
+      }
+    });
+  }
+
+  Future<void> _toggleListening() async {
+    if (_isProcessing) return;
+
+    if (_isListening) {
+      await _stt.stop();
+      setState(() => _isListening = false);
+      if (_recognizedText.trim().isNotEmpty) {
+        await _handleVoiceCommand(_recognizedText.trim());
+      }
+      return;
+    }
+
+    await _tts.stop();
+    final available = await _stt.initialize();
+    if (!available) {
+      if (mounted) showMessage(context, '음성 인식을 사용할 수 없는 기기입니다.');
+      return;
+    }
+
+    setState(() {
+      _isListening = true;
+      _recognizedText = '';
+      _aiStatusMessage = '듣고 있어요... 말씀해 주세요.';
+    });
+
+    await _stt.listen(
+      listenOptions: SpeechListenOptions(localeId: 'ko_KR'),
+      onResult: (result) {
+        setState(() => _recognizedText = result.recognizedWords);
+        if (result.finalResult && _recognizedText.trim().isNotEmpty) {
+          setState(() => _isListening = false);
+          _handleVoiceCommand(_recognizedText.trim());
+        }
+      },
+    );
+  }
+
+  Future<void> _handleVoiceCommand(String utterance) async {
+    setState(() {
+      _isProcessing = true;
+      _aiStatusMessage = 'AI 비서가 명령을 분석 중이에요: "$utterance"';
+    });
+
+    try {
+      final recipeContext = {
+        'name': widget.recipe.name,
+        'servings': widget.recipe.servings,
+        'ingredients': widget.recipe.ingredients
+            .map((e) => {'name': e.name, 'amount': e.amountLabel})
+            .toList(),
+        'steps': widget.recipe.steps,
+      };
+
+      final call = await widget.store.ai.cookAssistant(
+        userUtterance: utterance,
+        recipeContext: recipeContext,
+        currentStepIndex: _stepIndex,
+      );
+
+      final fnName = call['functionName'] as String;
+      final args = call['args'] as Map<String, dynamic>;
+
+      if (!mounted) return;
+
+      switch (fnName) {
+        case 'next_step':
+          if (_stepIndex < widget.recipe.steps.length - 1) {
+            setState(() {
+              _stepIndex++;
+              _aiStatusMessage = '${_stepIndex + 1}단계로 이동했어요.';
+            });
+            await _speakCurrentStep();
+          } else {
+            setState(() => _aiStatusMessage = '마지막 단계입니다. 요리를 완료할까요?');
+            await _speak('마지막 단계입니다. 요리를 마치셨다면 요리 완료 버튼을 눌러주세요.');
+          }
+          break;
+
+        case 'prev_step':
+          if (_stepIndex > 0) {
+            setState(() {
+              _stepIndex--;
+              _aiStatusMessage = '${_stepIndex + 1}단계로 돌아왔어요.';
+            });
+            await _speakCurrentStep();
+          } else {
+            setState(() => _aiStatusMessage = '첫 번째 단계입니다.');
+            await _speakCurrentStep();
+          }
+          break;
+
+        case 'repeat_step':
+          setState(() => _aiStatusMessage = '현재 단계를 다시 안내합니다.');
+          await _speakCurrentStep();
+          break;
+
+        case 'set_timer':
+          final seconds = (args['seconds'] as num?)?.toInt() ?? 60;
+          final label = (args['label'] ?? '요리 타이머').toString();
+          _startTimer(seconds, label);
+          final min = seconds ~/ 60;
+          final sec = seconds % 60;
+          final timeDesc = min > 0 ? '$min분 ${sec > 0 ? "$sec초" : ""}' : '$sec초';
+          setState(() => _aiStatusMessage = '$label ($timeDesc) 타이머를 시작했어요.');
+          await _speak('$label $timeDesc 타이머를 시작합니다.');
+          break;
+
+        case 'answer_question':
+          final answer =
+          (args['spokenAnswer'] ?? '재료 목록을 확인해 주세요.').toString();
+          setState(() => _aiStatusMessage = answer);
+          await _speak(answer);
+          break;
+
+        case 'finish_cooking':
+          await _speak('수고하셨어요! 냉장고 재고 정리를 도와드릴게요.');
+          if (mounted) await _finishAndSyncInventory();
+          break;
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _aiStatusMessage = errorMessage(error));
+      }
+    } finally {
+      if (mounted) setState(() => _isProcessing = false);
+    }
+  }
+
+  Future<void> _finishAndSyncInventory() async {
+    var removeUsed = true;
+    var addMissing = widget.recipe.extraIngredients.isNotEmpty;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('요리 완료! 재고 자동 정리'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    '요리에 사용한 냉장고 재료를 자동으로 차감하고,\n부족했던 재료는 다음 장보기 리스트에 담아둘까요?',
+                    style: TextStyle(fontSize: 13, height: 1.5),
+                  ),
+                  const SizedBox(height: 12),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: removeUsed,
+                    activeColor: appGreen,
+                    title: const Text(
+                      '사용한 보유 주재료 냉장고에서 차감',
+                      style: TextStyle(fontSize: 14),
+                    ),
+                    onChanged: (v) =>
+                        setDialogState(() => removeUsed = v ?? true),
+                  ),
+                  if (widget.recipe.extraIngredients.isNotEmpty)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: addMissing,
+                      activeColor: appGreen,
+                      title: Text(
+                        '추가 필요 재료 ${widget.recipe.extraIngredients.length}종 장바구니 생성',
+                        style: const TextStyle(fontSize: 14),
+                      ),
+                      onChanged: (v) =>
+                          setDialogState(() => addMissing = v ?? false),
+                    ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('건너뛰기'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: const Text('자동 반영하기'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (confirmed == true && mounted) {
+      final result = await widget.store.completeRecipeCooking(
+        widget.recipe,
+        removeUsedMainFoods: removeUsed,
+        addMissingToShopping: addMissing,
+      );
+      if (mounted) {
+        showMessage(
+          context,
+          '냉장고 ${result['removed']}개 차감, 장보기 ${result['added']}개 자동 추가 완료!',
+        );
+      }
+    }
+
+    if (mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final totalSteps = widget.recipe.steps.length;
+    final currentStep = widget.recipe.steps[_stepIndex];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.recipe.name),
+        actions: [
+          TextButton(
+            onPressed: _finishAndSyncInventory,
+            child: const Text(
+              '요리 완료',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+      body: Padding(
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          children: [
+            // 진행률 표시
+            LinearProgressIndicator(
+              value: (_stepIndex + 1) / totalSteps,
+              minHeight: 6,
+              borderRadius: BorderRadius.circular(8),
+              color: appGreen,
+              backgroundColor: appMintLight,
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'STEP ${_stepIndex + 1} / $totalSteps',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: appGreen,
+                  ),
+                ),
+                if (_remainingSeconds > 0)
+                  Chip(
+                    avatar: const Icon(
+                      Icons.timer_outlined,
+                      size: 18,
+                      color: Colors.deepOrange,
+                    ),
+                    label: Text(
+                      '$_timerLabel ${_remainingSeconds ~/ 60}:${(_remainingSeconds % 60).toString().padLeft(2, '0')}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: Colors.deepOrange,
+                      ),
+                    ),
+                    backgroundColor: const Color(0xFFFFF4DE),
+                    side: BorderSide.none,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            // 현재 조리 단계 카드
+            Expanded(
+              child: surface(
+                padding: const EdgeInsets.all(24),
+                child: Center(
+                  child: SingleChildScrollView(
+                    child: Text(
+                      currentStep,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 23,
+                        fontWeight: FontWeight.w700,
+                        height: 1.6,
+                        color: appTextPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            // AI 비서 상태 & 음성 인식 피드백 영역
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: appMintLight,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                children: [
+                  if (_recognizedText.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        '🗣️ "$_recognizedText"',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: appTextPrimary,
+                        ),
+                      ),
+                    ),
+                  Text(
+                    _aiStatusMessage,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: appTextSecondary,
+                      height: 1.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+            // 하단 컨트롤 (이전 / 마이크 음성 명령 / 다음)
+            Row(
+              children: [
+                IconButton.filledTonal(
+                  onPressed: _stepIndex > 0
+                      ? () {
+                    setState(() => _stepIndex--);
+                    _speakCurrentStep();
+                  }
+                      : null,
+                  icon: const Icon(Icons.arrow_back),
+                  iconSize: 28,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _isProcessing ? null : _toggleListening,
+                    style: FilledButton.styleFrom(
+                      backgroundColor:
+                      _isListening ? Colors.redAccent : appGreen,
+                      minimumSize: const Size(0, 62),
+                    ),
+                    icon: Icon(_isListening ? Icons.stop : Icons.mic, size: 28),
+                    label: Text(
+                      _isProcessing
+                          ? 'AI 명령 처리 중...'
+                          : _isListening
+                          ? '듣는 중 (누르면 전송)'
+                          : '음성으로 AI 비서 부르기',
+                      style: const TextStyle(fontSize: 16),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                IconButton.filledTonal(
+                  onPressed: _stepIndex < totalSteps - 1
+                      ? () {
+                    setState(() => _stepIndex++);
+                    _speakCurrentStep();
+                  }
+                      : _finishAndSyncInventory,
+                  icon: Icon(
+                    _stepIndex < totalSteps - 1
+                        ? Icons.arrow_forward
+                        : Icons.check,
+                  ),
+                  iconSize: 28,
+                ),
+              ],
             ),
           ],
         ),
