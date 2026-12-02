@@ -112,31 +112,31 @@ Map<String, dynamic> _prepareRecipePayload(Map<String, dynamic> payload) {
   final ingredients = [];
 
   for (final raw in rawIngredients) {
-  final ingredient = _jsonMap(raw);
-  final id = ingredient['id'];
-  final originalName = ingredient['name'];
+    final ingredient = _jsonMap(raw);
+    final id = ingredient['id'];
+    final originalName = ingredient['name'];
 
-  if (id is! String ||
-  id.trim().isEmpty ||
-  originalName is! String ||
-  originalName.trim().isEmpty) {
-  throw const FormatException('추천 재료의 이름 또는 ID가 없습니다.');
-  }
+    if (id is! String ||
+        id.trim().isEmpty ||
+        originalName is! String ||
+        originalName.trim().isEmpty) {
+      throw const FormatException('추천 재료의 이름 또는 ID가 없습니다.');
+    }
 
-  final canonicalName = _canonicalIngredientName(originalName);
-  final profile = _ingredientProfiles[_normalizeIngredientName(canonicalName)];
-  final enriched = Map<String, dynamic>.from(ingredient);
+    final canonicalName = _canonicalIngredientName(originalName);
+    final profile = _ingredientProfiles[_normalizeIngredientName(canonicalName)];
+    final enriched = Map<String, dynamic>.from(ingredient);
 
-  enriched['canonicalName'] = canonicalName;
-  enriched['category'] = profile?.category ?? '미분류';
-  enriched['aliases'] = profile?.aliases ?? <String>[];
+    enriched['canonicalName'] = canonicalName;
+    enriched['category'] = profile?.category ?? '미분류';
+    enriched['aliases'] = profile?.aliases ?? <String>[];
 
-  if (profile != null) {
-  enriched['usageNote'] = profile.note;
-  enriched['isSeasoning'] = profile.seasoning;
-  }
+    if (profile != null) {
+      enriched['usageNote'] = profile.note;
+      enriched['isSeasoning'] = profile.seasoning;
+    }
 
-  ingredients.add(enriched);
+    ingredients.add(enriched);
   }
 
   prepared['ingredients'] = ingredients;
@@ -318,7 +318,7 @@ class GroceryApiService {
 
     final candidates = body['candidates'];
     if (candidates is! List || candidates.isEmpty || candidates.first is! Map) {
-    return sources;
+      return sources;
     }
 
     final candidate = candidates.first as Map;
@@ -329,18 +329,18 @@ class GroceryApiService {
     if (chunks is! List) return sources;
 
     for (final chunk in chunks) {
-    if (chunk is! Map) continue;
-    final web = chunk['web'];
-    if (web is! Map) continue;
+      if (chunk is! Map) continue;
+      final web = chunk['web'];
+      if (web is! Map) continue;
 
-    final uri = (web['uri'] ?? '').toString().trim();
-    final title = (web['title'] ?? '').toString().trim();
-    if (uri.isNotEmpty && seenUrls.add(uri)) {
-    sources.add({
-    'title': title.isEmpty ? '웹 레시피 출처' : title,
-    'url': uri,
-    });
-    }
+      final uri = (web['uri'] ?? '').toString().trim();
+      final title = (web['title'] ?? '').toString().trim();
+      if (uri.isNotEmpty && seenUrls.add(uri)) {
+        sources.add({
+          'title': title.isEmpty ? '웹 레시피 출처' : title,
+          'url': uri,
+        });
+      }
     }
 
     return sources;
