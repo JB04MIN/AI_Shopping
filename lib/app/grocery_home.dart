@@ -12,7 +12,7 @@ class SmartGroceryApp extends StatelessWidget { // 앱 루트 위젯 클래스 �
   @override
   Widget build(BuildContext context) { // 최상위 MaterialApp 빌드 메서드
     return MaterialApp( // 머티리얼 앱 루트 반환
-      title: '장볼래', // 앱 제목 설정
+      title: '장보기', // 앱 제목 설정
       debugShowCheckedModeBanner: false, // DEBUG 배너 숨김
       theme: buildAppTheme(), // app_theme.dart에서 만든 공통 테마
       home: const HomePage(), // 첫 화면
@@ -52,7 +52,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver { // �
       case 2:
         return 'AI 냉털'; // 2번 탭: AI 냉털
       default:
-        return '장볼래'; // 기본값: 장볼래
+        return '장보기'; // 기본값: 장보기
     }
   }
 
